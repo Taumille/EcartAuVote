@@ -2,8 +2,9 @@
 <html lang="fr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
-<title>Écart au vote national — Présidentielle 2022 (1<sup>er</sup> tour)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#e9edf2">
+<title>Écart au vote national — Présidentielle 2022 (1er tour)</title>
 <link rel="stylesheet" href="vendor/maplibre-gl.css">
 <style>
   :root{
@@ -11,205 +12,492 @@
     --card:#ffffff;
     --ink:#1c2430;
     --ink-soft:#5a6675;
-    --line:#dce3ea;
+    --line:#e3e8ee;
     --accent:#2f6feb;
     --shadow:0 6px 24px rgba(20,32,50,.12), 0 1px 3px rgba(20,32,50,.08);
-    --radius:14px;
+    --radius:16px;
+    --gap:14px;
+    /* largeur des panneaux : fluide, bornée */
+    --panel-l:clamp(268px, 24vw, 312px);
+    --panel-r:clamp(260px, 22vw, 296px);
+    /* zone occupée par les panneaux ouverts (mis à jour par app.js) */
+    --ins-l:0px;
+    --ins-r:0px;
+    /* hauteur réservée en bas à gauche pour les contrôles de la carte (zoom, recentrer) */
+    --ctrl-h:124px;
   }
   *{box-sizing:border-box}
-  html,body{height:100%;margin:0}
+  html,body{height:100%;margin:0;overflow:hidden}
   body{
     font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,"Noto Sans",sans-serif;
-    color:var(--ink);background:var(--bg);overflow:hidden;
-    -webkit-font-smoothing:antialiased;
+    font-size:13px;color:var(--ink);background:var(--bg);overflow:hidden;
+    -webkit-font-smoothing:antialiased;-webkit-text-size-adjust:100%;
   }
+  button{font:inherit;color:inherit}
+  button:focus-visible,summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   #map{position:absolute;inset:0;background:var(--bg)}
   .maplibregl-ctrl-attrib{font-size:10px}
-  .maplibregl-ctrl-bottom-right{bottom:0}
+  /* zoom / recentrer : toujours dans le coin gauche, sous le menu */
+  .maplibregl-ctrl-bottom-left,.maplibregl-ctrl-bottom-right{bottom:0}
+  /* l'attribution (à droite) se décale à gauche du panneau de statistiques quand il est ouvert */
+  .maplibregl-ctrl-bottom-right{right:var(--ins-r)}
+  body.ready .maplibregl-ctrl-bottom-right{transition:right .25s ease}
 
-  /* ---------- Layout panels ---------- */
-  .col{
-    position:absolute;top:14px;left:14px;z-index:5;
-    display:flex;flex-direction:column;gap:10px;
-    width:308px;max-height:calc(100vh - 28px);
-    overflow-y:auto;overflow-x:hidden;
-    padding-right:2px;scrollbar-width:thin;
-  }
-  .col::-webkit-scrollbar{width:8px}
-  .col::-webkit-scrollbar-thumb{background:#c6ced8;border-radius:8px}
-  .card{
+  /* ================= Panneaux (une seule surface par panneau) ================= */
+  .panel{
+    position:fixed;z-index:5;top:var(--gap);
     background:var(--card);border-radius:var(--radius);box-shadow:var(--shadow);
-    padding:14px 15px;border:1px solid rgba(255,255,255,.6);
+    max-height:calc(100vh - 2 * var(--gap));max-height:calc(100dvh - 2 * var(--gap));
+    overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;
   }
-  h1{font-size:15.5px;line-height:1.25;margin:0 0 4px;font-weight:700;letter-spacing:-.2px}
-  .sub{font-size:11.5px;color:var(--ink-soft);line-height:1.35;margin:0}
-  h2{
-    font-size:10.5px;text-transform:uppercase;letter-spacing:.09em;
-    color:var(--ink-soft);margin:0 0 9px;font-weight:700;
-  }
+  .panel::-webkit-scrollbar{width:8px}
+  .panel::-webkit-scrollbar-thumb{background:#c6ced8;border-radius:8px}
+  #col{left:var(--gap);width:var(--panel-l);
+    max-height:calc(100vh - 2 * var(--gap) - var(--ctrl-h));max-height:calc(100dvh - 2 * var(--gap) - var(--ctrl-h))}
+  #info{right:var(--gap);width:var(--panel-r)}
 
-  /* ---------- Candidate chips ---------- */
-  .cands{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+  .panel > section{padding:12px 14px;border-top:1px solid var(--line)}
+  .panel-head{
+    position:sticky;top:0;z-index:2;background:var(--card);
+    display:flex;align-items:flex-start;gap:10px;padding:14px 14px 12px;
+  }
+  .panel-head > div{flex:1;min-width:0}
+  h1{font-size:16px;line-height:1.25;margin:0;font-weight:700;letter-spacing:-.01em}
+  .sub{font-size:12px;color:var(--ink-soft);line-height:1.4;margin:2px 0 0}
+  h2{font-size:12px;font-weight:700;color:var(--ink);margin:0 0 8px;letter-spacing:0}
+  .hint{font-size:12px;color:var(--ink-soft);line-height:1.45;margin:8px 0 0}
+  .hint b{color:var(--ink);font-weight:700}
+  .field + .field{margin-top:14px}
+
+  .icon-btn{
+    flex:0 0 auto;width:32px;height:32px;display:grid;place-items:center;padding:0;
+    border:1px solid var(--line);background:#fff;border-radius:9px;cursor:pointer;color:var(--ink-soft);
+  }
+  .icon-btn:hover{background:#f3f6fa;color:var(--ink)}
+  .icon-btn svg,.pill svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+
+  /* Ouverture / fermeture : animées seulement une fois la page prête */
+  body.ready #col,body.ready #info{transition:transform .25s ease,visibility 0s}
+  body.col-closed #col{transform:translateX(calc(-100% - 24px));visibility:hidden}
+  body.info-closed #info{transform:translateX(calc(100% + 24px));visibility:hidden}
+  body.ready.col-closed #col,body.ready.info-closed #info{transition:transform .25s ease,visibility 0s .25s}
+
+  /* ================= Candidats ================= */
+  .cands{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
   .chip{
-    display:flex;align-items:center;gap:7px;cursor:pointer;
+    --c:#888;
+    min-width:0;display:flex;align-items:center;gap:7px;cursor:pointer;min-height:34px;
     border:1px solid var(--line);background:#fff;border-radius:9px;
-    padding:6px 8px;font-size:12px;font-weight:600;color:var(--ink);
-    text-align:left;line-height:1.1;transition:.12s;font-family:inherit;
+    padding:6px 8px;font-size:12px;font-weight:600;text-align:left;line-height:1.1;transition:.12s;
   }
   .chip:hover{border-color:#b9c4d1;background:#f6f8fb}
-  .chip .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;box-shadow:0 0 0 1px rgba(0,0,0,.08) inset}
-  .chip.active{border-color:var(--accent);background:#eef4ff;box-shadow:0 0 0 1px var(--accent) inset}
+  .chip .dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:var(--c);box-shadow:0 0 0 1px rgba(0,0,0,.08) inset}
   .chip .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .chip .pct{margin-left:auto;font-weight:600;color:var(--ink-soft);font-size:10.5px;font-variant-numeric:tabular-nums}
-  .card.dim{opacity:.4;pointer-events:none;filter:saturate(.4)}
-  .dim-note{display:none;font-size:10.5px;color:var(--ink-soft);margin:8px 0 0}
-  .card.dim .dim-note{display:block}
+  .chip .pct{margin-left:auto;font-weight:600;color:var(--ink-soft);font-size:11px;font-variant-numeric:tabular-nums}
+  /* le chip actif prend la couleur du candidat */
+  .chip.active{border-color:var(--c);box-shadow:0 0 0 1px var(--c) inset;background:#f4f7fc;background:color-mix(in srgb,var(--c) 8%,#fff)}
+  .chip.none{grid-column:1 / -1}
+  .chip .dot.ring{background:transparent;box-shadow:0 0 0 1.5px var(--ink-soft) inset}
+  .dim-note{display:none;font-size:12px;color:var(--ink-soft);margin:8px 0 0;line-height:1.4}
+  #candCard.none-on .dim-note{display:block}
 
-  /* ---------- Classement ---------- */
-  #rankBlock{margin-top:14px}
-  .rank{display:flex;flex-direction:column;gap:2px}
+  /* ================= Boutons segmentés ================= */
+  .seg{display:flex;background:#eef1f5;border-radius:10px;padding:3px;gap:3px}
+  .seg button{
+    flex:1;border:0;background:transparent;border-radius:8px;padding:0 6px;min-height:34px;
+    display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.15;
+    font-size:12px;font-weight:600;color:var(--ink-soft);cursor:pointer;transition:.12s;
+  }
+  .seg button:hover{color:var(--ink)}
+  .seg button.active{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(20,32,50,.14)}
+
+  /* ================= À propos (replié) ================= */
+  .about summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--ink-soft);list-style:none;display:flex;align-items:center;gap:6px}
+  .about summary::-webkit-details-marker{display:none}
+  .about summary::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(-45deg);transition:transform .15s}
+  .about[open] summary::before{transform:rotate(45deg)}
+  .note{font-size:11.5px;color:var(--ink-soft);line-height:1.5;margin:8px 0 0}
+
+  /* ================= Légende : toujours visible, centrée dans la zone libre ================= */
+  .legend-dock{
+    position:fixed;z-index:4;left:var(--ins-l);right:var(--ins-r);bottom:var(--gap);
+    display:flex;justify-content:center;padding:0 var(--gap);pointer-events:none;
+  }
+  body.ready .legend-dock{transition:left .25s ease,right .25s ease}
+  .legend-card{
+    pointer-events:auto;width:min(340px,100%);background:var(--card);border-radius:12px;
+    box-shadow:var(--shadow);padding:9px 12px 8px;
+  }
+  .legend-card .t{font-size:12px;font-weight:700;margin-bottom:6px;display:flex;align-items:center;gap:7px}
+  .legend-card .bar{height:11px;border-radius:4px;border:1px solid rgba(0,0,0,.08)}
+  .legend-card .scale{display:flex;justify-content:space-between;font-size:11px;color:var(--ink-soft);margin-top:4px;font-variant-numeric:tabular-nums}
+
+  /* ================= Statistiques ================= */
+  .stat-title{display:flex;align-items:center;gap:8px;min-width:0}
+  .stat-title .dot{width:11px;height:11px;border-radius:50%;flex:0 0 auto}
+  .stat-title .who{font-size:14px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .stat-nat{font-size:12px;color:var(--ink-soft);margin:2px 0 0}
+  .stat-nat b{color:var(--ink)}
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+  .kpi{background:#f5f7fa;border-radius:10px;padding:8px 10px}
+  .kpi .k{font-size:11px;color:var(--ink-soft);font-weight:600}
+  .kpi .v{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:1px}
+  .kpi .u{font-size:11px;color:var(--ink-soft);font-weight:600}
+  canvas#hist{width:100%;height:92px;display:block;border-radius:10px;background:#f5f7fa}
+  .hist-cap{font-size:11.5px;color:var(--ink-soft);margin-top:6px;line-height:1.4}
+
+  /* ================= Classement ================= */
+  .rank{display:flex;flex-direction:column;gap:1px}
+  .rank + h2{margin-top:14px}
   .rank .item{
-    display:flex;align-items:baseline;gap:8px;padding:4px 7px;border-radius:7px;
-    cursor:pointer;font-size:11.5px;line-height:1.3;
+    display:flex;align-items:baseline;gap:8px;padding:6px 7px;border-radius:8px;cursor:pointer;
+    font-size:12px;line-height:1.3;border:0;background:transparent;width:100%;text-align:left;
   }
   .rank .item:hover{background:#eef3f9}
   .rank .item .nm{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .rank .item .d{color:var(--ink-soft);font-size:10px;flex:0 0 auto}
+  .rank .item .d{color:var(--ink-soft);font-size:11px;flex:0 0 auto}
   .rank .item .v{margin-left:auto;font-weight:700;font-variant-numeric:tabular-nums;flex:0 0 auto}
 
-  /* ---------- Segmented toggles ---------- */
-  .seg{display:flex;background:#eef1f5;border-radius:9px;padding:3px;gap:3px}
-  .seg button{
-    flex:1;border:0;background:transparent;border-radius:7px;padding:0 6px;min-height:34px;
-    display:flex;align-items:center;justify-content:center;text-align:center;line-height:1.15;
-    font:inherit;font-size:11px;font-weight:600;color:var(--ink-soft);cursor:pointer;transition:.12s;
+  /* ================= Boutons flottants (panneau replié) ================= */
+  .dock{position:fixed;z-index:6;display:none;top:var(--gap)}
+  .dock-left{left:var(--gap)}
+  .dock-right{right:var(--gap)}
+  body.col-closed .dock-left,body.info-closed .dock-right{display:block}
+  .pill{
+    display:inline-flex;align-items:center;gap:7px;padding:9px 14px;min-height:42px;cursor:pointer;
+    background:var(--card);color:var(--ink);border:0;border-radius:999px;
+    box-shadow:var(--shadow);font-size:13px;font-weight:600;
   }
-  .seg button.active{background:#fff;color:var(--ink);box-shadow:0 1px 2px rgba(20,32,50,.14)}
-  .field{margin-top:12px}
-  .field:first-of-type{margin-top:0}
+  .pill:hover{background:#f6f8fb}
 
-  /* ---------- Legend ---------- */
-  .legend .bar{height:13px;border-radius:4px;border:1px solid rgba(0,0,0,.08)}
-  .legend .scale{display:flex;justify-content:space-between;font-size:10.5px;color:var(--ink-soft);margin-top:5px;font-variant-numeric:tabular-nums}
-  .legend .cap{font-size:11px;color:var(--ink-soft);margin-top:7px;line-height:1.35}
-  .legend .cap b{color:var(--ink);font-weight:700}
+  /* ================= Recherche de commune ================= */
+  .search{display:flex;gap:8px;align-items:stretch}
+  .search-box{position:relative;flex:1;min-width:0}
+  .search-box input{
+    width:100%;height:38px;border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);
+    padding:0 34px 0 32px;font:inherit;font-size:13px;text-overflow:ellipsis;
+  }
+  .search-box input::placeholder{color:#8a94a1}
+  .search-box input:focus{outline:2px solid var(--accent);outline-offset:1px;border-color:var(--accent)}
+  .search-box .ico{position:absolute;left:10px;top:50%;width:15px;height:15px;transform:translateY(-50%);
+    fill:none;stroke:var(--ink-soft);stroke-width:2;stroke-linecap:round;pointer-events:none}
+  .clear-btn{
+    position:absolute;right:4px;top:50%;transform:translateY(-50%);width:28px;height:28px;display:grid;place-items:center;
+    padding:0;border:0;border-radius:50%;background:transparent;color:var(--ink-soft);cursor:pointer;
+  }
+  .clear-btn:hover{background:#eef1f5;color:var(--ink)}
+  .clear-btn svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
+  .clear-btn[hidden]{display:none}
+  .search .icon-btn{width:38px;height:38px;align-self:center}
 
-  /* ---------- Info / stats ---------- */
-  .info{position:absolute;top:14px;right:14px;z-index:5;width:296px;max-height:calc(100vh - 28px);overflow:auto}
-  .stat-title{display:flex;align-items:center;gap:8px;margin-bottom:2px}
-  .stat-title .dot{width:11px;height:11px;border-radius:50%}
-  .stat-title .who{font-size:14px;font-weight:700}
-  .stat-nat{font-size:11.5px;color:var(--ink-soft);margin:2px 0 10px}
-  .stat-nat b{color:var(--ink)}
-  .grid{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-bottom:10px}
-  .kpi{background:#f5f7fa;border-radius:9px;padding:7px 9px}
-  .kpi .k{font-size:9.5px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink-soft);font-weight:700}
-  .kpi .v{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums;margin-top:1px}
-  .kpi .u{font-size:10px;color:var(--ink-soft);font-weight:600}
-  canvas#hist{width:100%;height:86px;display:block;border-radius:8px;background:#f5f7fa}
-  .hist-cap{font-size:10px;color:var(--ink-soft);margin-top:5px;line-height:1.35}
+  .suggest{
+    position:fixed;z-index:40;margin:0;padding:4px;list-style:none;overflow:auto;overscroll-behavior:contain;
+    background:#fff;border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow);
+  }
+  .suggest[hidden]{display:none}
+  .suggest li{padding:8px 10px;border-radius:8px;cursor:pointer;line-height:1.3}
+  .suggest li[aria-selected="true"]{background:#eaf1fe}
+  .suggest .s-name{font-size:13px;font-weight:600}
+  .suggest mark{background:#fff0b3;color:inherit;border-radius:2px;padding:0 1px}
+  .suggest .s-sub{font-size:11.5px;color:var(--ink-soft);margin-top:1px}
+  .suggest li.s-msg{cursor:default;font-size:12px;color:var(--ink-soft);padding:9px 10px}
 
-  /* ---------- Tooltip ---------- */
+  /* ================= Pied du menu : « Effacer tout » toujours visible ================= */
+  .panel-foot{
+    position:sticky;bottom:0;z-index:2;background:var(--card);border-top:1px solid var(--line);
+    padding:10px 14px;
+  }
+  .btn-reset{
+    width:100%;min-height:38px;display:flex;align-items:center;justify-content:center;gap:8px;
+    border:1px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);
+    font-size:12.5px;font-weight:600;cursor:pointer;transition:.12s;
+  }
+  .btn-reset:hover{background:#f3f6fa;border-color:#b9c4d1}
+  .btn-reset svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  #col{scroll-padding-bottom:64px}
+
+  /* ================= Fiche de commune (épinglée) ================= */
+  /* Écran large / moyen : la fiche est ancrée à côté de la commune sélectionnée (left / top posés
+     par app.js, qui choisit le côté où elle ne rogne rien et ne recouvre pas la commune). */
+  #commune{
+    display:none;left:0;top:0;right:auto;
+    width:min(340px,calc(100vw - 2 * var(--gap)));
+  }
+  body.has-commune #commune{display:block}
+  #commune .panel-head .icon-btn + .icon-btn{margin-left:-2px}
+  .c-name{font-size:15px;line-height:1.25;margin:0;font-weight:700;letter-spacing:-.01em;overflow-wrap:anywhere}
+  #cBody{padding:10px 14px 14px}
+  #commune > section{border-top:1px solid var(--line)}
+
+  .cmn .row{display:flex;justify-content:space-between;gap:14px;line-height:1.55}
+  .cmn .row .lbl{color:var(--ink-soft)}
+  .cmn .row .val{font-weight:700;font-variant-numeric:tabular-nums}
+  .cmn .diff{margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)}
+  .ct{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums;margin-top:8px}
+  .ct th,.ct td{padding:4px 0 4px 10px;text-align:right;white-space:nowrap}
+  .ct thead th{font-size:11px;color:var(--ink-soft);font-weight:600;border-bottom:1px solid var(--line);padding-bottom:5px}
+  .ct thead th:first-child{text-align:left;padding-left:0}
+  .ct tbody th{text-align:left;font-weight:600;padding-left:0}
+  .ct tbody tr:nth-child(odd){background:#f8fafc}
+  .ct .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;box-shadow:0 0 0 1px rgba(0,0,0,.08) inset}
+  .ct .pos{color:#b2182b;font-weight:700}
+  .ct .neg{color:#0570b0;font-weight:700}
+
+  /* ================= Infobulle ================= */
   #tooltip{
     position:absolute;z-index:20;pointer-events:none;opacity:0;transition:opacity .1s;
     background:rgba(255,255,255,.98);border:1px solid var(--line);border-radius:10px;
-    box-shadow:var(--shadow);padding:9px 11px;font-size:12px;max-width:250px;transform:translate(-50%,-100%);
+    box-shadow:var(--shadow);padding:9px 11px;font-size:12px;width:max-content;max-width:340px;transform:translate(-50%,-100%);
   }
   #tooltip .tt-name{font-weight:700;font-size:12.5px;margin-bottom:2px}
-  #tooltip .tt-dept{font-size:10.5px;color:var(--ink-soft);margin-bottom:6px}
-  #tooltip .row{display:flex;justify-content:space-between;gap:14px;line-height:1.55}
-  #tooltip .row .lbl{color:var(--ink-soft)}
-  #tooltip .row .val{font-weight:700;font-variant-numeric:tabular-nums}
-  #tooltip .diff{margin-top:5px;padding-top:5px;border-top:1px dashed var(--line)}
+  #tooltip .tt-dept{font-size:11px;color:var(--ink-soft);margin-bottom:6px}
+  #tooltip .ct{margin-top:6px}
 
-  /* ---------- Loading ---------- */
+  /* ================= Chargement ================= */
   #loading{
     position:absolute;inset:0;z-index:50;display:flex;flex-direction:column;
     align-items:center;justify-content:center;gap:14px;background:var(--bg);
-    transition:opacity .4s;font-size:13px;color:var(--ink-soft)
+    transition:opacity .4s;font-size:13px;color:var(--ink-soft);text-align:center;padding:24px
   }
   #loading.hidden{opacity:0;pointer-events:none}
   .spinner{width:34px;height:34px;border-radius:50%;border:3px solid #cbd4de;border-top-color:var(--accent);animation:spin .8s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
 
-  .note{font-size:10.5px;color:var(--ink-soft);line-height:1.4}
-  .note a{color:var(--accent);text-decoration:none}
-  .note a:hover{text-decoration:underline}
-
-  @media (max-width:820px){
-    .col{width:250px;max-height:calc(100vh - 120px)}
-    .info{display:none}
+  /* ================= Écrans moyens (≤ 1099 px) : plus compact ================= */
+  @media (max-width:1099px){
+    :root{--panel-l:292px;--panel-r:276px}
+    .seg button{padding:0 3px;font-size:11.5px}
     .chip .pct{display:none}
+    .chip{min-height:32px}
+    .panel > section{padding:11px 12px}
+    .panel-head{padding:12px 12px 10px}
+  }
+
+  /* ================= Mobile / petite tablette (≤ 820 px) : bottom sheets ================= */
+  @media (max-width:820px), (max-height:480px) and (pointer:coarse){
+    :root{--gap:10px}
+    .panel{
+      top:auto;left:0;right:0;bottom:0;width:auto;
+      max-height:68vh;max-height:68dvh;
+      border-radius:18px 18px 0 0;box-shadow:0 -6px 24px rgba(20,32,50,.2);
+      padding-bottom:env(safe-area-inset-bottom);
+    }
+    #col,#info{left:0;right:0;width:auto;max-height:68vh;max-height:68dvh}
+    /* fiche de commune : carte flottante au-dessus des boutons Menu / Stats */
+    body #commune,body.info-closed #commune{
+      top:auto;left:var(--gap);right:var(--gap);width:auto;
+      bottom:calc(var(--gap) + 52px + env(safe-area-inset-bottom));
+      max-height:46vh;max-height:46dvh;border-radius:var(--radius);
+    }
+    body:not(.col-closed) #commune,body:not(.info-closed) #commune{display:none}
+    body.has-commune .legend-dock,
+    body.has-commune .maplibregl-ctrl-bottom-left,body.has-commune .maplibregl-ctrl-bottom-right{display:none}
+    .ct th,.ct td{padding-top:3px;padding-bottom:3px}
+    .search-box input{height:44px;font-size:16px}
+    .search .icon-btn{width:44px;height:44px}
+    .clear-btn{width:36px;height:36px}
+    .btn-reset{min-height:44px}
+    .panel-foot{padding-bottom:calc(10px + env(safe-area-inset-bottom))}
+    body.col-closed #col,body.info-closed #info{transform:translateY(calc(100% + 24px))}
+    .panel-head{padding-top:22px;touch-action:none}
+    .panel-head::before{content:"";position:absolute;top:8px;left:50%;width:38px;height:4px;border-radius:2px;background:#cfd6df;transform:translateX(-50%)}
+    #closeCol svg{transform:rotate(-90deg)}
+    #closeInfo svg{transform:rotate(90deg)}
+    .icon-btn{width:38px;height:38px}
+    .cands{grid-template-columns:repeat(auto-fill,minmax(104px,1fr))}
+    .chip{min-height:40px}
+    .seg button{min-height:42px}
+    .rank .item{padding:9px 7px}
+
+    .dock{top:auto;bottom:calc(var(--gap) + env(safe-area-inset-bottom))}
+    .dock-left{left:calc(var(--gap) + env(safe-area-inset-left))}
+    .dock-right{right:calc(var(--gap) + env(safe-area-inset-right))}
+    /* quand une sheet est ouverte, rien ne doit la recouvrir */
+    body:not(.col-closed) .dock,body:not(.info-closed) .dock,
+    body:not(.col-closed) .legend-dock,body:not(.info-closed) .legend-dock{display:none}
+
+    .legend-dock{bottom:calc(var(--gap) + 52px + env(safe-area-inset-bottom));padding:0 var(--gap)}
+    .maplibregl-ctrl-bottom-left,.maplibregl-ctrl-bottom-right{bottom:calc(var(--gap) + 52px + 76px + env(safe-area-inset-bottom))}
+    #tooltip{max-width:min(340px,calc(100vw - 24px))}
+  }
+  /* Téléphone en paysage : panneaux latéraux plutôt que sheets (la hauteur est trop faible) */
+  @media (orientation:landscape) and (max-height:480px) and (pointer:coarse), (orientation:landscape) and (max-height:480px) and (max-width:820px){
+    .panel{top:var(--gap);bottom:auto;border-radius:var(--radius);box-shadow:var(--shadow);padding-bottom:0;
+      max-height:calc(100vh - 2 * var(--gap));max-height:calc(100dvh - 2 * var(--gap))}
+    #col,#info{left:var(--gap);right:auto;width:min(320px,46vw);
+      max-height:calc(100vh - 2 * var(--gap));max-height:calc(100dvh - 2 * var(--gap))}
+    #info{left:auto;right:var(--gap)}
+    body #commune,body.info-closed #commune{
+      bottom:auto;right:auto;
+      width:min(300px,44vw);max-height:calc(100vh - 2 * var(--gap));max-height:calc(100dvh - 2 * var(--gap));
+    }
+    body.has-commune:not(.col-closed) #commune,body.has-commune:not(.info-closed) #commune{display:block}
+    body.has-commune .legend-dock{display:flex}
+    body.has-commune .maplibregl-ctrl-bottom-left,body.has-commune .maplibregl-ctrl-bottom-right{display:block}
+    /* le panneau gauche ouvert : les contrôles se décalent à sa droite (sinon il les recouvrirait) */
+    body:not(.col-closed) .maplibregl-ctrl-bottom-left{left:var(--ins-l)}
+    body.col-closed #col{transform:translateX(calc(-100% - 24px))}
+    body.info-closed #info{transform:translateX(calc(100% + 24px))}
+    .panel-head{padding-top:12px}
+    .panel-head::before{display:none}
+    #closeCol svg,#closeInfo svg{transform:none}
+    .icon-btn{width:34px;height:34px}
+    body:not(.col-closed) .legend-dock,body:not(.info-closed) .legend-dock{display:flex}
+    .legend-dock{bottom:calc(var(--gap) + env(safe-area-inset-bottom))}
+    .legend-card{width:min(280px,calc(100vw - 260px))}
+    .maplibregl-ctrl-bottom-left,.maplibregl-ctrl-bottom-right{bottom:calc(var(--gap) + 52px + env(safe-area-inset-bottom))}
+  }
+  @media (prefers-reduced-motion:reduce){
+    body.ready #col,body.ready #info,body.ready .legend-dock,.spinner{transition:none;animation-duration:2s}
   }
 </style>
 </head>
 <body>
 <div id="map"></div>
 
-<div class="col">
-  <div class="card">
-    <h1>Écart au vote national</h1>
-    <p class="sub">Présidentielle 2022 — 1<sup>er</sup> tour. Différence entre le score de chaque candidat dans la commune et son score national, par commune de France métropolitaine.</p>
-  </div>
+<aside class="panel" id="col" aria-label="Réglages de la carte">
+  <header class="panel-head" data-sheet="col">
+    <div>
+      <h1>Écart au vote national</h1>
+      <p class="sub">Présidentielle 2022, 1<sup>er</sup> tour, par commune</p>
+    </div>
+    <button type="button" class="icon-btn" id="closeCol" aria-controls="col" aria-label="Replier le menu" title="Replier le menu">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+    </button>
+  </header>
 
-  <div class="card" id="candCard">
+  <section id="candCard">
     <h2>Candidat</h2>
     <div class="cands" id="candButtons"></div>
-    <p class="dim-note">Non utilisé en mode « Écart global » (le profil des 12 candidats est pris en compte).</p>
-  </div>
+    <p class="dim-note">Aucun candidat : la carte montre l'écart global, et l'infobulle détaille les 12 candidats.</p>
+  </section>
 
-  <div class="card">
+  <section>
     <div class="field">
       <h2>Mesure</h2>
       <div class="seg" id="metricSeg">
-        <button data-metric="abs" class="active">Écart absolu</button>
-        <button data-metric="signed">Écart signé</button>
-        <button data-metric="global">Écart global</button>
+        <button type="button" data-metric="abs">Écart absolu</button>
+        <button type="button" data-metric="signed">Écart signé</button>
+        <button type="button" data-metric="global" class="active">Écart global</button>
       </div>
+      <p class="hint" id="legendCap"></p>
     </div>
     <div class="field">
       <h2>Référence nationale</h2>
       <div class="seg" id="refSeg">
-        <button data-ref="official" class="active" title="Résultats officiels France entière (Conseil constitutionnel)">France entière</button>
-        <button data-ref="dataset" title="Agrégat du jeu de données : métropole + outre-mer, hors Français de l'étranger">Métropole + OM</button>
+        <button type="button" data-ref="official" class="active" title="Résultats officiels France entière (Conseil constitutionnel)">France entière</button>
+        <button type="button" data-ref="dataset" title="Agrégat du jeu de données : métropole + outre-mer, hors Français de l'étranger">Métropole + OM</button>
       </div>
     </div>
-  </div>
+    <div class="field">
+      <h2 id="searchLabel">Commune</h2>
+      <div class="search" id="cSearchRow">
+        <div class="search-box">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.2-4.2"/></svg>
+          <input id="cSearch" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false"
+                 aria-controls="cList" aria-labelledby="searchLabel" placeholder="Nom de la commune…"
+                 autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search">
+          <button type="button" class="clear-btn" id="cSearchClear" aria-label="Effacer la commune" title="Effacer la commune" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>
+          </button>
+        </div>
+        <button type="button" class="icon-btn" id="cLocate" aria-label="Localiser la commune sur la carte" title="Localiser la commune sur la carte">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+        </button>
+      </div>
+    </div>
+  </section>
 
-  <div class="card legend">
-    <h2 id="legendTitle">Écart absolu</h2>
+  <section>
+    <details class="about">
+      <summary>Sources et périmètre</summary>
+      <p class="note" id="sourceNote"></p>
+    </details>
+  </section>
+
+  <footer class="panel-foot">
+    <button type="button" class="btn-reset" id="resetAll" title="Remet tous les filtres à zéro : Aucun candidat (vue globale)">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.6-5.9"/><path d="M4 4v4.5h4.5"/></svg>
+      <span>Effacer tout</span>
+    </button>
+  </footer>
+</aside>
+
+<aside class="panel" id="info" aria-label="Statistiques">
+  <header class="panel-head" data-sheet="info">
+    <div>
+      <div class="stat-title"><span class="dot" id="infoDot"></span><span class="who" id="infoWho">—</span></div>
+      <div class="stat-nat" id="infoNat"></div>
+    </div>
+    <button type="button" class="icon-btn" id="closeInfo" aria-controls="info" aria-label="Replier les statistiques" title="Replier les statistiques">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>
+    </button>
+  </header>
+
+  <section>
+    <div class="grid">
+      <div class="kpi"><div class="k">Médiane</div><div class="v"><span id="kMed">—</span><span class="u"> pt</span></div></div>
+      <div class="kpi"><div class="k">Moyenne</div><div class="v"><span id="kMean">—</span><span class="u"> pt</span></div></div>
+      <div class="kpi"><div class="k">Écart max</div><div class="v"><span id="kMax">—</span><span class="u"> pt</span></div></div>
+      <div class="kpi"><div class="k" id="kNearLabel">≤ 2 pts</div><div class="v"><span id="kNear">—</span><span class="u"> %</span></div></div>
+    </div>
+  </section>
+
+  <section>
+    <canvas id="hist" width="560" height="184" role="img" aria-label="Histogramme de la répartition des communes selon l'écart"></canvas>
+    <p class="hist-cap" id="histCap">Répartition des communes selon l'écart au score national (échelle tronquée au 99<sup>e</sup> centile).</p>
+  </section>
+
+  <section id="rankBlock" style="display:none">
+    <h2>Les plus représentatives</h2>
+    <div class="rank" id="rankMost"></div>
+    <h2>Les moins représentatives</h2>
+    <div class="rank" id="rankLeast"></div>
+    <p class="hist-cap">Communes de 1 000 exprimés ou plus dont le profil est le plus proche, ou le plus éloigné, de la moyenne nationale. Touchez une commune pour la localiser.</p>
+  </section>
+</aside>
+
+<!-- Fiche de la commune épinglée : reste affichée jusqu'à sa fermeture -->
+<aside class="panel" id="commune" aria-label="Commune sélectionnée">
+  <header class="panel-head" data-sheet="commune">
+    <div>
+      <h2 class="c-name" id="cName"></h2>
+      <p class="sub" id="cSub"></p>
+    </div>
+    <button type="button" class="icon-btn" id="zoomCommune" aria-label="Zoomer sur la commune" title="Zoomer sur la commune">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.2-4.2M11 8.5v5M8.5 11h5"/></svg>
+    </button>
+    <button type="button" class="icon-btn" id="closeCommune" aria-label="Fermer la fiche de la commune" title="Fermer">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </header>
+  <section id="cBody"></section>
+</aside>
+
+<!-- Légende : toujours visible, même panneaux repliés -->
+<div class="legend-dock" id="legend">
+  <div class="legend-card" role="group" aria-label="Légende">
+    <div class="t" id="legendTitle">Écart absolu</div>
     <div class="bar" id="legendBar"></div>
     <div class="scale"><span id="legendMin">0</span><span id="legendMid"></span><span id="legendMax"></span></div>
-    <p class="cap" id="legendCap"></p>
-  </div>
-
-  <div class="card">
-    <p class="note" id="sourceNote"></p>
   </div>
 </div>
 
-<div class="card info" id="info">
-  <div class="stat-title"><span class="dot" id="infoDot"></span><span class="who" id="infoWho">—</span></div>
-  <div class="stat-nat" id="infoNat"></div>
-  <div class="grid">
-    <div class="kpi"><div class="k">Médiane</div><div class="v"><span id="kMed">—</span><span class="u"> pt</span></div></div>
-    <div class="kpi"><div class="k">Moyenne</div><div class="v"><span id="kMean">—</span><span class="u"> pt</span></div></div>
-    <div class="kpi"><div class="k">Écart max</div><div class="v"><span id="kMax">—</span><span class="u"> pt</span></div></div>
-    <div class="kpi"><div class="k" id="kNearLabel">≤ 2 pts</div><div class="v"><span id="kNear">—</span><span class="u"> %</span></div></div>
-  </div>
-  <canvas id="hist" width="560" height="172"></canvas>
-  <p class="hist-cap" id="histCap">Répartition des communes selon l'écart au score national (échelle tronquée au 99<sup>e</sup> centile).</p>
-
-  <div id="rankBlock" style="display:none">
-    <h2 style="margin-top:14px">Les plus représentatives</h2>
-    <div class="rank" id="rankMost"></div>
-    <h2 style="margin-top:14px">Les moins représentatives</h2>
-    <div class="rank" id="rankLeast"></div>
-    <p class="hist-cap">Communes dont le profil des 12 candidats est le plus proche / le plus éloigné de la moyenne nationale (communes de ≥ 1 000 exprimés). Cliquez pour localiser.</p>
-  </div>
+<!-- Boutons d'ouverture (visibles quand un panneau est replié) -->
+<div class="dock dock-left">
+  <button type="button" class="pill" id="openCol" aria-controls="col" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Menu</span>
+  </button>
+</div>
+<div class="dock dock-right">
+  <button type="button" class="pill" id="openInfo" aria-controls="info" aria-expanded="false">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20V10M12 20V4M19 20v-7"/></svg><span>Stats</span>
+  </button>
 </div>
 
-<div id="tooltip"></div>
+<ul class="suggest" id="cList" role="listbox" aria-label="Communes correspondantes" hidden></ul>
+
+<div id="tooltip" role="tooltip"></div>
 
 <div id="loading">
   <div class="spinner"></div>
