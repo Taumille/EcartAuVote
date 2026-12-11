@@ -33,7 +33,13 @@
   var FRANCE_BOUNDS = [[-5.4, 41.2], [9.9, 51.3]];
 
   // ---------------------------------------------------------------- state
-  var state = { candidate: 2, metric: 'abs', reference: 'official' }; // défaut : Macron
+  // candidate : indice du candidat, ou null = « aucun candidat » (vue globale, tous les candidats).
+  var state = { candidate: null, metric: 'global', reference: 'official' }; // défaut : « Aucun candidat » (vue globale)
+  var lastCandidate = 2;      // dernier candidat choisi, restauré quand on quitte la vue globale
+  var selectedCode = null;    // commune épinglée (fiche) jusqu'à fermeture explicite
+  var selectedBBox = null;    // emprise [[minX,minY],[maxX,maxY]] de la commune épinglée
+  var cardAnchor = null;      // point d'ancrage de la fiche : lieu du clic, ou centre de la commune
+  var cardSide = 'right';     // côté de la commune où la fiche est posée (conservé pour éviter les sauts)
   var payload = null;
   var map = null;
   var stats = null;      // stats par candidat pour la référence courante
@@ -233,6 +239,138 @@
       $('legendCap').innerHTML = 'Écart signé : <b>bleu</b> = score communal inférieur au score national, ' +
         '<b>rouge</b> = supérieur. Candidat : <b>' + CANDIDATES[state.candidate].label + '</b>.';
     }
+    if (state.metric !== 'global') {
+      $('legendTitle').textContent += ' — ' + CANDIDATES[state.candidate].label;
+    }
+  }
+
+  // ---------------------------------------------------------------- panneaux rétractables
+  // Trois modes, pilotés par la largeur de l'écran :
+  //  - large   (≥ 1100 px) : menu (gauche) et statistiques (droite) ouverts ensemble ;
+  //  - moyen   (821–1099)  : menu ouvert, statistiques repliées, un seul panneau à la fois
+  //                          (deux panneaux couvriraient plus de la moitié de la carte) ;
+  //  - mobile  (≤ 820 px)  : « bottom sheets » fermées par défaut, une seule à la fois.
+  var mqMobile  = window.matchMedia('(max-width: 820px), (max-height: 480px) and (pointer: coarse)');
+  var mqCompact = window.matchMedia('(max-width: 1099px)');
+  // Écran bas en paysage : les panneaux restent latéraux (une sheet couvrirait presque toute la hauteur).
+  var mqSide    = window.matchMedia('(orientation: landscape) and (max-height: 480px)');
+  function sheetMode() { return mqMobile.matches && !mqSide.matches; }
+  var userMoved = false;   // l'utilisateur a déplacé / zoomé la carte : on ne la recadre plus d'office
+
+  function setPanel(name, open) { // name : 'col' | 'info'
+    document.body.classList.toggle(name + '-closed', !open);
+    var opener = $(name === 'col' ? 'openCol' : 'openInfo');
+    if (opener) opener.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && mqCompact.matches) setPanel(name === 'col' ? 'info' : 'col', false);
+    updateLayout();
+  }
+  function isOpen(name) { return !document.body.classList.contains(name + '-closed'); }
+
+  function initPanels() {
+    document.body.classList.toggle('col-closed', mqMobile.matches);
+    document.body.classList.toggle('info-closed', mqCompact.matches);
+    $('openCol').setAttribute('aria-expanded', mqMobile.matches ? 'false' : 'true');
+    $('openInfo').setAttribute('aria-expanded', mqCompact.matches ? 'false' : 'true');
+    updateLayout();
+  }
+
+  // Marges occupées par les panneaux ouverts (en px), pour la légende et le cadrage de la carte.
+  function insets(base, withCard) {
+    var sheet = sheetMode();
+    var gap = sheet ? 10 : 14;
+    var l = base, r = base, t = base, b = base;
+    var card = (withCard && selectedCode) ? $('commune') : null;
+    if (sheet) {
+      // sheet ouverte : la France se replace dans la partie visible au-dessus ; sinon on laisse la place
+      // à la légende et aux boutons flottants (et à la fiche de commune si elle est affichée).
+      var open = isOpen('col') ? $('col') : (isOpen('info') ? $('info') : null);
+      if (open) b += open.offsetHeight;
+      else if (card) b += card.offsetHeight + 72;
+      else b += 120;
+    } else {
+      if (isOpen('col'))  l += $('col').offsetWidth  + gap;
+      if (isOpen('info')) r += $('info').offsetWidth + gap;
+      b += mqMobile.matches ? 64 : 80;  // légende
+      if (card) {
+        // la fiche sera posée à côté de la commune : à droite s'il y a la largeur, sinon en dessous
+        var cw = card.offsetWidth, ch = card.offsetHeight, gc = 16;
+        var W = $('map').clientWidth, H = $('map').clientHeight, freeW = W - l - r;
+        if (freeW >= cw + gc + 300) r += cw + gc;                    // large : fiche à droite
+        else if (H - t - b - ch - gc >= 240) b += ch + gc;           // sinon dessous, si assez haut
+        else if (freeW >= cw + gc + 90) r += cw + gc;                // sinon à droite, commune dézoomée
+      }
+    }
+    return { top: t, bottom: b, left: l, right: r };
+  }
+
+  function updateLayout() {
+    var sheet = sheetMode();
+    var gap = 14;
+    var root = document.documentElement.style;
+    root.setProperty('--ins-l', (!sheet && isOpen('col')  ? $('col').offsetWidth  + gap : 0) + 'px');
+    root.setProperty('--ins-r', (!sheet && isOpen('info') ? $('info').offsetWidth + gap : 0) + 'px');
+    if (map && !userMoved) fitFrance(true);
+    placeCard();
+  }
+
+  function fitFrance(animate) {
+    if (!map) return;
+    map.fitBounds(FRANCE_BOUNDS, { padding: insets(16), animate: !!animate, duration: 350 });
+    userMoved = false;
+  }
+
+  function bindPanels() {
+    $('closeCol').addEventListener('click', function () { setPanel('col', false); });
+    $('closeInfo').addEventListener('click', function () { setPanel('info', false); });
+    $('openCol').addEventListener('click', function () { setPanel('col', true); });
+    $('openInfo').addEventListener('click', function () { setPanel('info', true); });
+    $('closeCommune').addEventListener('click', closeCommune);
+    $('zoomCommune').addEventListener('click', function () { if (selectedCode) flyToCommune(selectedCode); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Escape' || (document.activeElement === $('cSearch') && listIsOpen())) return;
+      // 1) une sheet ouverte (mobile), 2) la fiche de commune, 3) les panneaux (écran moyen)
+      if (sheetMode() && (isOpen('col') || isOpen('info'))) {
+        if (isOpen('col')) setPanel('col', false);
+        if (isOpen('info')) setPanel('info', false);
+        return;
+      }
+      if (selectedCode) { closeCommune(); return; }
+      if (mqCompact.matches) {
+        if (isOpen('col')) setPanel('col', false);
+        if (isOpen('info')) setPanel('info', false);
+      }
+    });
+
+    // Geste « glisser vers le bas » sur l'en-tête d'une sheet pour la refermer (mobile).
+    Array.prototype.forEach.call(document.querySelectorAll('.panel-head'), function (head) {
+      var y0 = null;
+      head.addEventListener('touchstart', function (e) { y0 = e.touches[0].clientY; }, { passive: true });
+      head.addEventListener('touchend', function (e) {
+        if (y0 === null || !sheetMode()) return;
+        if (e.changedTouches[0].clientY - y0 > 50) {
+          var which = head.getAttribute('data-sheet');
+          if (which === 'commune') closeCommune(); else setPanel(which, false);
+        }
+        y0 = null;
+      });
+    });
+
+    // Changement de taille d'écran (rotation, redimensionnement) : valeurs par défaut du nouveau mode.
+    function onMode() { initPanels(); }
+    [mqMobile, mqCompact, mqSide].forEach(function (mq) {
+      if (mq.addEventListener) mq.addEventListener('change', onMode);
+      else if (mq.addListener) mq.addListener(onMode);
+    });
+    var rt = null;
+    window.addEventListener('resize', function () {
+      clearTimeout(rt);
+      rt = setTimeout(updateLayout, 120);
+    });
+
+    // Active les transitions seulement après le premier rendu.
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () { document.body.classList.add('ready'); });
+    });
   }
 
   // ---------------------------------------------------------------- info panel
@@ -283,19 +421,22 @@
   }
   function fillRank(el, list) {
     el.innerHTML = list.map(function (o) {
-      return '<div class="item" data-code="' + o.code + '">' +
+      return '<button type="button" class="item" data-code="' + o.code + '">' +
         '<span class="nm">' + o.nom + '</span>' +
         '<span class="d">' + o.dept + '</span>' +
-        '<span class="v">' + fmt(o.v, 1) + '</span></div>';
+        '<span class="v">' + fmt(o.v, 1) + '</span></button>';
     }).join('');
     Array.prototype.forEach.call(el.querySelectorAll('.item'), function (it) {
-      it.addEventListener('click', function () { flyToCommune(it.getAttribute('data-code')); });
+      it.addEventListener('click', function () {
+        goToCommune(it.getAttribute('data-code'));
+      });
     });
   }
 
   function drawHist(sorted, dmax, div) {
     var cv = $('hist'), ctx = cv.getContext('2d');
     var W = cv.width, H = cv.height, pad = 6;
+    var base = H - 28; // les barres s'arrêtent au-dessus de la ligne des étiquettes
     ctx.clearRect(0, 0, W, H);
     var nb = 40, bins = new Array(nb).fill(0), over = 0;
     for (var i = 0; i < sorted.length; i++) {
@@ -309,8 +450,8 @@
     var mx = Math.max.apply(null, bins) || 1;
     var bw = (W - pad * 2) / nb;
     for (var j = 0; j < nb; j++) {
-      var h = (bins[j] / mx) * (H - pad * 2 - 14);
-      var x = pad + j * bw, y = H - pad - h;
+      var h = (bins[j] / mx) * (base - pad);
+      var x = pad + j * bw, y = base - h;
       ctx.fillStyle = paletteColor(ABS_PALETTE, (j + 0.5) / nb);
       ctx.fillRect(x + 0.6, y, bw - 1.2, h);
     }
@@ -330,43 +471,72 @@
     map.setPaintProperty('communes-fill', 'fill-color', fillColorExpr());
   }
 
+  // « Aucun candidat » et « Écart global » sont la même vue : la carte est colorée selon le profil des
+  // 12 candidats, et les infobulles / la fiche détaillent tous les candidats.
+  function pickCandidate(i) {
+    state.candidate = i; lastCandidate = i;
+    if (state.metric === 'global') state.metric = 'abs';
+    render();
+  }
+  function pickNone() { state.candidate = null; state.metric = 'global'; render(); }
+  function pickMetric(m) {
+    state.metric = m;
+    if (m === 'global') state.candidate = null;
+    else if (state.candidate === null) state.candidate = lastCandidate;
+    render();
+  }
+
   function render() {
     renderLegend();
     renderInfo();
     applyPaint();
-    $('candCard').classList.toggle('dim', state.metric === 'global');
-    // active chip
+    $('candCard').classList.toggle('none-on', state.candidate === null);
+    renderCommune();
+    // état actif + accessibilité (aria-pressed)
+    var cur = state.candidate === null ? -1 : state.candidate;
     var chips = document.querySelectorAll('.chip');
-    for (var i = 0; i < chips.length; i++) chips[i].classList.toggle('active', +chips[i].dataset.i === state.candidate);
+    for (var i = 0; i < chips.length; i++) setActive(chips[i], +chips[i].dataset.i === cur);
+    document.querySelectorAll('#metricSeg button').forEach(function (b) { setActive(b, b.dataset.metric === state.metric); });
+    document.querySelectorAll('#refSeg button').forEach(function (b) { setActive(b, b.dataset.ref === state.reference); });
+  }
+  function setActive(el, on) {
+    el.classList.toggle('active', on);
+    el.setAttribute('aria-pressed', on ? 'true' : 'false');
   }
 
   // ---------------------------------------------------------------- build UI
   function buildUI() {
     // candidate chips
     var wrap = $('candButtons');
+    var none = document.createElement('button');
+    none.type = 'button';
+    none.className = 'chip none';
+    none.dataset.i = '-1';
+    none.style.setProperty('--c', '#1c2430');
+    none.title = 'Ne sélectionner aucun candidat : vue globale, tous les candidats à la fois';
+    none.innerHTML = '<span class="dot ring"></span><span class="nm">Aucun candidat (vue globale)</span>';
+    none.addEventListener('click', pickNone);
+    wrap.appendChild(none);
     CANDIDATES.forEach(function (c, i) {
       var b = document.createElement('button');
       b.className = 'chip' + (i === state.candidate ? ' active' : '');
       b.dataset.i = i;
+      b.type = 'button';
+      b.style.setProperty('--c', c.color);
       b.title = c.prenom + ' ' + c.nom;
       b.innerHTML = '<span class="dot" style="background:' + c.color + '"></span>' +
                     '<span class="nm">' + c.label + '</span>' +
                     '<span class="pct" data-pct="' + i + '"></span>';
-      b.addEventListener('click', function () { state.candidate = i; render(); });
+      b.addEventListener('click', function () { pickCandidate(i); });
       wrap.appendChild(b);
     });
 
     document.querySelectorAll('#metricSeg button').forEach(function (b) {
-      b.addEventListener('click', function () {
-        state.metric = b.dataset.metric;
-        document.querySelectorAll('#metricSeg button').forEach(function (x) { x.classList.toggle('active', x === b); });
-        render();
-      });
+      b.addEventListener('click', function () { pickMetric(b.dataset.metric); });
     });
     document.querySelectorAll('#refSeg button').forEach(function (b) {
       b.addEventListener('click', function () {
         state.reference = b.dataset.ref;
-        document.querySelectorAll('#refSeg button').forEach(function (x) { x.classList.toggle('active', x === b); });
         stats = computeStats();
         updateChipPct();
         render();
@@ -421,26 +591,36 @@
               'line-color': '#101820',
               'line-width': 1.8,
               'line-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]
+            } },
+          // commune épinglée (fiche ouverte)
+          { id: 'selected-line', type: 'line', source: 'communes',
+            paint: {
+              'line-color': '#2f6feb',
+              'line-width': 2.8,
+              'line-opacity': ['case', ['boolean', ['feature-state', 'selected'], false], 1, 0]
             } }
         ]
       },
       bounds: FRANCE_BOUNDS,
-      fitBoundsOptions: { padding: 20 },
-      maxBounds: [[-8, 39.5], [12.5, 53]],
-      minZoom: 4,
+      fitBoundsOptions: { padding: insets(16) },
+      // Pas de maxBounds : pour replacer la France dans la partie visible (au-dessus d'une sheet, à côté
+      // d'un panneau), la caméra doit pouvoir « déborder » ; le bouton « recentrer » ramène sur la France.
+      minZoom: 3.5,
       maxZoom: 13,
       attributionControl: false
     });
 
-    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right');
+    // Zoom et « recentrer » toujours dans le coin gauche (quelle que soit la largeur de l'écran) ;
+    // l'attribution reste à droite.
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-left');
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
       customAttribution: 'Données : Ministère de l\'Intérieur · Contours : france-geojson'
-    }));
+    }), 'bottom-right');
 
     // Bouton « recentrer »
     var HomeControl = function () {};
-    HomeControl.prototype.onAdd = function (m) {
+    HomeControl.prototype.onAdd = function () {
       var c = document.createElement('div');
       c.className = 'maplibregl-ctrl maplibregl-ctrl-group';
       var b = document.createElement('button');
@@ -448,22 +628,42 @@
       b.title = 'Recentrer sur la France';
       b.setAttribute('aria-label', 'Recentrer sur la France');
       b.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2" stroke-linejoin="round"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg>';
-      b.addEventListener('click', function () { m.fitBounds(FRANCE_BOUNDS, { padding: 20 }); });
+      b.addEventListener('click', function () { fitFrance(true); });
       c.appendChild(b);
       return c;
     };
     HomeControl.prototype.onRemove = function () {};
-    map.addControl(new HomeControl(), 'bottom-right');
+    map.addControl(new HomeControl(), 'bottom-left');
+
+    // Tout mouvement venant de l'utilisateur (glisser, zoom, molette, pincement) fige le cadrage automatique.
+    map.on('movestart', function (e) { if (e.originalEvent) userMoved = true; });
+    // La fiche accompagne la commune quand on déplace ou zoome la carte.
+    map.on('move', schedulePlaceCard);
+    map.on('moveend', function () {
+      placeCard();
+      // fiche rangée dans l'angle (aucun côté libre) : on dégage la commune de dessous
+      if (cardSide === 'dock' && selectedCode && !sheetMode()) clearOfCard();
+    });
 
     map.on('load', function () {
-      map.fitBounds(FRANCE_BOUNDS, { padding: 24, animate: false });
+      fitFrance(false);
+      // Attribution repliée par défaut (la source reste lisible via le bouton « i » et « Sources et périmètre »).
+      var at = document.querySelector('.maplibregl-ctrl-attrib');
+      if (at) { at.removeAttribute('open'); at.classList.remove('maplibregl-compact-show'); }
       applyPaint();
       var el = $('loading');
       el.classList.add('hidden');
       setTimeout(function () { el.style.display = 'none'; }, 500);
     });
 
-    map.on('mousemove', 'communes-fill', function (e) {
+    function clearHover() {
+      if (hoveredId !== null) {
+        map.setFeatureState({ source: 'communes', id: hoveredId }, { hover: false });
+        hoveredId = null;
+      }
+      $('tooltip').style.opacity = 0;
+    }
+    function hoverFeature(e) {
       if (!e.features.length) return;
       var f = e.features[0];
       var id = f.id;
@@ -472,59 +672,403 @@
       }
       hoveredId = id;
       map.setFeatureState({ source: 'communes', id: id }, { hover: true });
-      map.getCanvas().style.cursor = 'pointer';
+      // la commune épinglée est déjà détaillée dans la fiche : pas de doublon en infobulle
+      if (f.properties.c === selectedCode) { $('tooltip').style.opacity = 0; return; }
       showTooltip(e, f.properties);
+    }
+
+    // Survol (souris uniquement : sur écran tactile, un appui épingle la fiche).
+    var canHover = window.matchMedia('(hover: hover)');
+    map.on('mousemove', 'communes-fill', function (e) {
+      if (!canHover.matches) return;
+      map.getCanvas().style.cursor = 'pointer';
+      hoverFeature(e);
     });
     map.on('mouseleave', 'communes-fill', function () {
-      if (hoveredId !== null) {
-        map.setFeatureState({ source: 'communes', id: hoveredId }, { hover: false });
-        hoveredId = null;
-      }
       map.getCanvas().style.cursor = '';
-      $('tooltip').style.opacity = 0;
+      clearHover();
     });
+    // Clic / appui : épingle la commune dans une fiche, qui reste affichée jusqu'à sa fermeture.
+    // Sur mobile, si une sheet est ouverte, le premier appui sert seulement à la refermer.
+    map.on('click', function (e) {
+      if (sheetMode() && (isOpen('col') || isOpen('info'))) {
+        if (isOpen('col')) setPanel('col', false);
+        if (isOpen('info')) setPanel('info', false);
+        return;
+      }
+      var hit = map.queryRenderedFeatures(e.point, { layers: ['communes-fill'] });
+      if (hit.length) selectCommune(hit[0].properties.c, e.lngLat);
+    });
+    map.on('movestart', function () { if (!canHover.matches) clearHover(); });
   }
 
-  function showTooltip(e, p) {
+  // ---------------------------------------------------------------- détail d'une commune
+  function getScores(p) {
     // MapLibre renvoie les propriétés de type tableau sérialisées en chaîne JSON.
     var s = p.s;
     if (typeof s === 'string') { try { s = JSON.parse(s); } catch (err) { s = []; } }
-    var tip = $('tooltip');
-    var dept = (labelByCode && labelByCode[p.c.slice(0, 2)]) || p.c.slice(0, 2);
-    var head = '<div class="tt-name">' + p.n + '</div>' +
-               '<div class="tt-dept">' + dept + ' · ' + (+p.e).toLocaleString('fr-FR') + ' exprimés</div>';
+    return s || [];
+  }
+  function deptOf(p) { return (labelByCode && labelByCode[p.c.slice(0, 2)]) || p.c.slice(0, 2); }
+  function signed(d, dec) { return (d >= 0 ? '+' : '−') + fmt(Math.abs(d), dec); }
 
-    if (state.metric === 'global') {
-      var nat = state.reference === 'official' ? NAT_OFFICIAL : NAT_DATASET;
-      var acc = 0, contrib = [];
-      for (var i = 0; i < CANDIDATES.length; i++) {
+  // Contenu détaillé d'une commune : un candidat, ou — sans candidat sélectionné — les 12 d'un coup.
+  function communeBody(p) {
+    var s = getScores(p);
+    var nat = state.reference === 'official' ? NAT_OFFICIAL : NAT_DATASET;
+
+    if (state.candidate === null) {
+      var rows = CANDIDATES.map(function (c, i) {
         var sc = (s[i] != null ? s[i] : 0) / 10;
-        var d = sc - nat[i];
-        acc += d * d;
-        contrib.push({ i: i, a: Math.abs(d), d: d });
-      }
-      contrib.sort(function (x, y) { return y.a - x.a; });
-      var top = contrib.slice(0, 3).map(function (o) {
-        return '<div class="row"><span class="lbl">' + CANDIDATES[o.i].label + '</span><span class="val">' +
-          (o.d >= 0 ? '+' : '−') + fmt(o.a, 1) + '</span></div>';
-      }).join('');
-      tip.innerHTML = head +
-        '<div class="row diff"><span class="lbl">Écart global</span><span class="val">' + fmt(Math.sqrt(acc), 1) + ' pts</span></div>' +
-        '<div class="row" style="margin-top:4px"><span class="lbl" style="font-weight:700;color:#1c2430">Principaux écarts</span><span class="val"></span></div>' + top;
-    } else {
-      var idx = state.candidate, c = CANDIDATES[idx];
-      var nat2 = state.reference === 'official' ? NAT_OFFICIAL[idx] : NAT_DATASET[idx];
-      var score = (s && s[idx] != null ? s[idx] : 0) / 10;
-      var diff = score - nat2;
-      tip.innerHTML = head +
-        '<div class="row"><span class="lbl">' + c.label + ' (commune)</span><span class="val">' + fmt(score, 1) + ' %</span></div>' +
-        '<div class="row"><span class="lbl">' + c.label + ' (national)</span><span class="val">' + fmt(nat2, 2) + ' %</span></div>' +
-        '<div class="row diff"><span class="lbl">Écart</span><span class="val">' +
-          (diff >= 0 ? '+' : '−') + fmt(Math.abs(diff), 1) + ' pt' + (Math.abs(diff) >= 2 ? 's' : '') +
-          ' <span style="color:#8a94a1;font-weight:600">(|' + fmt(Math.abs(diff), 1) + '|)</span></span></div>';
+        return { i: i, sc: sc, d: sc - nat[i] };
+      });
+      var acc = 0;
+      rows.forEach(function (r) { acc += r.d * r.d; });
+      rows.sort(function (x, y) { return y.sc - x.sc; });
+      return '<div class="cmn">' +
+        '<div class="row"><span class="lbl">Écart global</span><span class="val">' + fmt(Math.sqrt(acc), 1) + ' pts</span></div>' +
+        '<table class="ct"><thead><tr><th scope="col">Candidat</th><th scope="col">Commune %</th>' +
+        '<th scope="col">National %</th><th scope="col">Écart pt</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          var c = CANDIDATES[r.i];
+          return '<tr><th scope="row"><span class="dot" style="background:' + c.color + '"></span>' + c.label + '</th>' +
+            '<td>' + fmt(r.sc, 1) + '</td><td>' + fmt(nat[r.i], 2) + '</td>' +
+            '<td class="' + (r.d >= 0 ? 'pos' : 'neg') + '">' + signed(r.d, 1) + '</td></tr>';
+        }).join('') + '</tbody></table></div>';
     }
-    tip.style.left = e.point.x + 'px';
-    tip.style.top = (e.point.y - 12) + 'px';
+
+    var idx = state.candidate, c = CANDIDATES[idx];
+    var score = (s[idx] != null ? s[idx] : 0) / 10;
+    var diff = score - nat[idx];
+    return '<div class="cmn">' +
+      '<div class="row"><span class="lbl">' + c.label + ' (commune)</span><span class="val">' + fmt(score, 1) + ' %</span></div>' +
+      '<div class="row"><span class="lbl">' + c.label + ' (national)</span><span class="val">' + fmt(nat[idx], 2) + ' %</span></div>' +
+      '<div class="row diff"><span class="lbl">Écart</span><span class="val">' + signed(diff, 1) + ' pt' +
+      (Math.abs(diff) >= 2 ? 's' : '') + '</span></div></div>';
+  }
+
+  function renderCommune() {
+    if (!selectedCode) return;
+    var p = featureByCode[selectedCode].properties;
+    $('cName').textContent = p.n;
+    $('cSub').textContent = deptOf(p) + ' · ' + (+p.e).toLocaleString('fr-FR') + ' exprimés';
+    $('cBody').innerHTML = communeBody(p);
+    placeCard();
+  }
+
+  function selectCommune(code, lngLat) {
+    var f = featureByCode && featureByCode[code];
+    if (!f || !map) return;
+    if (selectedCode && selectedCode !== code) map.setFeatureState({ source: 'communes', id: selectedCode }, { selected: false });
+    selectedCode = code;
+    map.setFeatureState({ source: 'communes', id: code }, { selected: true });
+    document.body.classList.add('has-commune');
+    $('tooltip').style.opacity = 0;
+    setSearchValue(f.properties.n);
+    selectedBBox = bbox(f.geometry);
+    cardAnchor = lngLat || { lng: (selectedBBox[0][0] + selectedBBox[1][0]) / 2, lat: (selectedBBox[0][1] + selectedBBox[1][1]) / 2 };
+    renderCommune();
+    $('commune').scrollTop = 0;
+    placeCard();
+    if (lngLat && sheetMode()) keepVisible(lngLat);
+  }
+
+  function closeCommune() {
+    if (!selectedCode) return;
+    if (map) map.setFeatureState({ source: 'communes', id: selectedCode }, { selected: false });
+    selectedCode = null;
+    selectedBBox = cardAnchor = null;
+    document.body.classList.remove('has-commune');
+    setSearchValue('');
+  }
+
+  // Pose la fiche à côté de la commune sélectionnée (écran large et moyen). Ordre d'essai : le côté
+  // précédent, puis droite, gauche, dessous, dessus ; on retient le premier où la fiche tient entièrement
+  // dans la zone libre (hors panneaux ouverts et légende) sans recouvrir la commune. Si aucun ne convient
+  // (commune très zoomée, écran étroit), la fiche se range dans l'angle haut-droit de la zone libre et
+  // la carte est décalée pour dégager la commune.
+  function placeCard() {
+    var card = $('commune');
+    if (!map || !selectedCode || !selectedBBox) return;
+    if (sheetMode()) { card.style.left = card.style.top = card.style.maxHeight = ''; return; }
+
+    var W = $('map').clientWidth, H = $('map').clientHeight, g = 16, edge = 14;
+    var Lmin = isOpen('col') ? $('col').offsetWidth + 2 * edge : edge;
+    var Rmax = W - (isOpen('info') ? $('info').offsetWidth + 2 * edge : edge);
+    var pills = document.body.classList.contains('col-closed') || document.body.classList.contains('info-closed');
+    var Tmin = pills ? 64 : edge, Bmax = H - 92;      // 92 px : légende en bas
+    card.style.maxHeight = Math.max(160, Bmax - Tmin) + 'px';
+    var cw = card.offsetWidth, ch = card.offsetHeight;
+
+    var a = map.project(cardAnchor), p1 = map.project(selectedBBox[0]), p2 = map.project(selectedBBox[1]);
+    var ob = { l: Math.min(p1.x, p2.x), r: Math.max(p1.x, p2.x), t: Math.min(p1.y, p2.y), b: Math.max(p1.y, p2.y) };
+    // commune plus grande que la zone libre : on ne contourne plus que le point d'ancrage
+    if (ob.r - ob.l > (Rmax - Lmin) * 0.6 || ob.b - ob.t > (Bmax - Tmin) * 0.8) {
+      ob = { l: a.x - 24, r: a.x + 24, t: a.y - 24, b: a.y + 24 };
+    }
+    var cx = (ob.l + ob.r) / 2, cy = (ob.t + ob.b) / 2;
+    function cX(x) { return Math.max(Lmin, Math.min(Rmax - cw, x)); }
+    function cY(y) { return Math.max(Tmin, Math.min(Bmax - ch, y)); }
+    var opts = {
+      right: ob.r + g + cw <= Rmax ? { x: ob.r + g, y: cY(cy - ch / 2) } : null,
+      left:  ob.l - g - cw >= Lmin ? { x: ob.l - g - cw, y: cY(cy - ch / 2) } : null,
+      below: ob.b + g + ch <= Bmax ? { x: cX(cx - cw / 2), y: ob.b + g } : null,
+      above: ob.t - g - ch >= Tmin ? { x: cX(cx - cw / 2), y: ob.t - g - ch } : null
+    };
+    var order = [cardSide, 'right', 'left', 'below', 'above'], pos = null;
+    for (var i = 0; i < order.length; i++) {
+      if (opts[order[i]]) { pos = opts[order[i]]; cardSide = order[i]; break; }
+    }
+    if (!pos) { pos = { x: Math.max(Lmin, Rmax - cw), y: Tmin }; cardSide = 'dock'; }
+    card.style.left = Math.round(pos.x) + 'px';
+    card.style.top = Math.round(pos.y) + 'px';
+  }
+  var placeQueued = false;
+  function schedulePlaceCard() {
+    if (placeQueued || !selectedCode) return;
+    placeQueued = true;
+    requestAnimationFrame(function () { placeQueued = false; placeCard(); });
+  }
+
+  // Fiche rangée dans l'angle : décale la carte vers la gauche jusqu'à ce que l'emprise de la commune
+  // ne soit plus sous la fiche.
+  function clearOfCard() {
+    var r = $('commune').getBoundingClientRect();
+    var p1 = map.project(selectedBBox[0]), p2 = map.project(selectedBBox[1]);
+    var l = Math.min(p1.x, p2.x), rr = Math.max(p1.x, p2.x), t = Math.min(p1.y, p2.y), b = Math.max(p1.y, p2.y);
+    if (rr > r.left - 12 && l < r.right && b > r.top && t < r.bottom) {
+      userMoved = true;
+      map.panBy([rr - (r.left - 24), 0], { duration: 300 });
+    }
+  }
+
+  // Si la fiche vient recouvrir la commune cliquée, on décale la carte pour qu'elle reste visible.
+  function keepVisible(lngLat) {
+    var r = $('commune').getBoundingClientRect(), pt = map.project(lngLat), m = 28;
+    var dx = 0, dy = 0;
+    if (sheetMode()) {
+      if (pt.y > r.top - m) dy = pt.y - Math.max(80, (r.top - m) / 2);
+    } else if (pt.x > r.left - m && pt.x < r.right + m && pt.y > r.top - m && pt.y < r.bottom + m) {
+      dx = pt.x - (r.left - 3 * m);
+    }
+    if (dx || dy) { userMoved = true; map.panBy([dx, dy], { duration: 300 }); }
+  }
+
+  // ---------------------------------------------------------------- recherche de commune
+  var searchIndex = null;      // [{c, n, e, q}] : code, nom, exprimés, nom normalisé
+  var suggestions = [];        // résultats affichés dans la liste déroulante
+  var activeOpt = -1;          // option survolée au clavier
+
+  // Minuscules sans accents ; tirets et apostrophes deviennent des espaces. Longueur préservée
+  // caractère par caractère, ce qui permet de surligner la correspondance dans le nom d'origine.
+  function normStr(s) {
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var d = s.charAt(i).normalize('NFD').charAt(0).toLowerCase().charAt(0);
+      out += (d === '-' || d === '\'' || d === '\u2019' || d === '.') ? ' ' : d;
+    }
+    return out;
+  }
+  function esc(s) {
+    return String(s).replace(/[&<>"]/g, function (ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; });
+  }
+  function buildSearchIndex() {
+    searchIndex = payload.communes.features.map(function (f) {
+      return { c: f.properties.c, n: f.properties.n, e: +f.properties.e || 0, q: normStr(f.properties.n) };
+    });
+  }
+
+  // Renvoie null si la saisie est trop courte (< 3 caractères), sinon {list, total, q}.
+  function searchCommunes(raw) {
+    var q = normStr(raw).replace(/\s+/g, ' ').trim();
+    if (q.length < 3 || !searchIndex) return null;
+    var res = [];
+    for (var i = 0; i < searchIndex.length; i++) {
+      var en = searchIndex[i], idx = en.q.indexOf(q);
+      if (idx < 0) continue;
+      res.push({ en: en, idx: idx, rank: idx === 0 ? 0 : (en.q.charAt(idx - 1) === ' ' ? 1 : 2) });
+    }
+    // début du nom d'abord, puis début de mot, puis le reste ; à rang égal, les plus peuplées en premier
+    res.sort(function (x, y) { return x.rank - y.rank || y.en.e - x.en.e || (x.en.n < y.en.n ? -1 : 1); });
+    return { q: q, list: res.slice(0, 10), total: res.length };
+  }
+
+  function setSearchValue(v) {
+    $('cSearch').value = v;
+    $('cSearchClear').hidden = !v;
+  }
+  function listIsOpen() { return !$('cList').hidden; }
+  function hideList() {
+    $('cList').hidden = true;
+    $('cSearch').setAttribute('aria-expanded', 'false');
+    $('cSearch').removeAttribute('aria-activedescendant');
+    activeOpt = -1;
+  }
+
+  // La liste est en position fixe (pour ne pas être rognée par le défilement du panneau) ;
+  // elle s'ouvre au-dessus du champ s'il n'y a pas assez de place en dessous.
+  function positionList() {
+    var ul = $('cList'), r = $('cSearchRow').getBoundingClientRect();
+    var vv = window.visualViewport, vh = vv ? vv.height : window.innerHeight;
+    var below = vh - r.bottom - 12, above = r.top - 12;
+    ul.style.left = r.left + 'px';
+    ul.style.width = r.width + 'px';
+    if (below >= 220 || below >= above) {
+      ul.style.top = (r.bottom + 4) + 'px'; ul.style.bottom = 'auto';
+      ul.style.maxHeight = Math.max(120, Math.min(320, below)) + 'px';
+    } else {
+      ul.style.bottom = (window.innerHeight - r.top + 4) + 'px'; ul.style.top = 'auto';
+      ul.style.maxHeight = Math.max(120, Math.min(320, above)) + 'px';
+    }
+  }
+
+  function renderSuggest() {
+    var raw = $('cSearch').value, q = raw.trim(), ul = $('cList'), html;
+    suggestions = [];
+    activeOpt = -1;
+    $('cSearch').removeAttribute('aria-activedescendant');
+    if (!q) { hideList(); return; }
+    var r = searchCommunes(raw);
+    if (!r) {
+      html = '<li class="s-msg" role="presentation">Saisissez au moins 3 lettres…</li>';
+    } else if (!r.list.length) {
+      html = '<li class="s-msg" role="presentation">Aucune commune trouvée pour « ' + esc(q) + ' »</li>';
+    } else {
+      suggestions = r.list;
+      html = r.list.map(function (o, i) {
+        var n = o.en.n, name = esc(n.slice(0, o.idx)) + '<mark>' + esc(n.slice(o.idx, o.idx + r.q.length)) + '</mark>' + esc(n.slice(o.idx + r.q.length));
+        var dep = (labelByCode && labelByCode[o.en.c.slice(0, 2)]) || '';
+        return '<li role="option" id="opt-' + i + '" data-i="' + i + '" aria-selected="false">' +
+          '<div class="s-name">' + name + '</div>' +
+          '<div class="s-sub">' + esc(dep) + ' (' + o.en.c.slice(0, 2) + ') · ' + o.en.e.toLocaleString('fr-FR') + ' exprimés</div></li>';
+      }).join('');
+      if (r.total > r.list.length) {
+        html += '<li class="s-msg" role="presentation">' + (r.total - r.list.length).toLocaleString('fr-FR') + ' autres résultats : précisez la recherche</li>';
+      }
+    }
+    ul.innerHTML = html;
+    positionList();
+    ul.hidden = false;
+    $('cSearch').setAttribute('aria-expanded', 'true');
+  }
+
+  function setOption(i) {
+    var opts = $('cList').querySelectorAll('[role=option]');
+    if (!opts.length) return;
+    activeOpt = (i + opts.length) % opts.length;
+    Array.prototype.forEach.call(opts, function (o, k) { o.setAttribute('aria-selected', k === activeOpt ? 'true' : 'false'); });
+    $('cSearch').setAttribute('aria-activedescendant', opts[activeOpt].id);
+    opts[activeOpt].scrollIntoView({ block: 'nearest' });
+  }
+
+  function chooseSuggestion(i) {
+    var o = suggestions[i];
+    if (!o) return;
+    hideList();
+    if (mqMobile.matches) $('cSearch').blur();   // ferme le clavier virtuel
+    goToCommune(o.en.c);
+  }
+
+  // Sélectionne la commune (fiche) puis centre la carte dessus, en réservant la place de la fiche
+  // et des panneaux ouverts pour que rien ne soit rogné.
+  function goToCommune(code) {
+    if (!featureByCode || !featureByCode[code]) return;
+    userMoved = true;                       // évite que la fermeture d'un panneau recadre la France
+    if (mqMobile.matches) {                 // sheet ou panneaux latéraux étroits : on dégage la carte
+      if (isOpen('col')) setPanel('col', false);
+      if (isOpen('info')) setPanel('info', false);
+    }
+    selectCommune(code);
+    flyToCommune(code);
+  }
+
+  // Bouton « localiser » à côté du champ : recentre la commune choisie, ou prend le 1er résultat.
+  function locateFromSearch() {
+    if (selectedCode) { goToCommune(selectedCode); return; }
+    var r = searchCommunes($('cSearch').value);
+    if (r && r.list.length) goToCommune(r.list[0].en.c); else $('cSearch').focus();
+  }
+
+  // Remet tous les filtres à zéro : « Aucun candidat (vue globale) », référence officielle,
+  // pas de commune sélectionnée, France entière à l'écran.
+  function resetAll() {
+    closeCommune();
+    setSearchValue('');
+    hideList();
+    $('tooltip').style.opacity = 0;
+    state.candidate = null; state.metric = 'global'; lastCandidate = 2;
+    if (state.reference !== 'official') {
+      state.reference = 'official';
+      stats = computeStats();
+      updateChipPct();
+    }
+    render();
+    fitFrance(true);
+  }
+
+  function bindSearch() {
+    var input = $('cSearch');
+    input.addEventListener('input', function () {
+      $('cSearchClear').hidden = !input.value;
+      renderSuggest();
+    });
+    input.addEventListener('focus', function () { if (input.value) input.select(); });
+    input.addEventListener('blur', function () { setTimeout(hideList, 120); });
+    input.addEventListener('keydown', function (e) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (!listIsOpen()) renderSuggest(); setOption(activeOpt + 1); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); if (listIsOpen()) setOption(activeOpt - 1); }
+      else if (e.key === 'Enter') {
+        e.preventDefault();
+        if (listIsOpen() && suggestions.length) chooseSuggestion(activeOpt >= 0 ? activeOpt : 0);
+        else locateFromSearch();
+      }
+      else if (e.key === 'Escape' && listIsOpen()) { e.stopPropagation(); hideList(); }
+      else if (e.key === 'Tab') hideList();
+    });
+    // mousedown : on garde le focus dans le champ ; la sélection se fait au clic
+    $('cList').addEventListener('mousedown', function (e) { e.preventDefault(); });
+    $('cList').addEventListener('click', function (e) {
+      var li = e.target.closest ? e.target.closest('[role=option]') : null;
+      if (li) chooseSuggestion(+li.getAttribute('data-i'));
+    });
+    $('cList').addEventListener('mousemove', function (e) {
+      var li = e.target.closest ? e.target.closest('[role=option]') : null;
+      if (li && +li.getAttribute('data-i') !== activeOpt) setOption(+li.getAttribute('data-i'));
+    });
+    // ✕ du champ : efface la commune (et ferme la fiche sur la carte)
+    $('cSearchClear').addEventListener('click', function () {
+      setSearchValue('');
+      hideList();
+      closeCommune();
+      if (!mqMobile.matches) input.focus();
+    });
+    $('cLocate').addEventListener('click', locateFromSearch);
+    $('resetAll').addEventListener('click', resetAll);
+    $('col').addEventListener('scroll', hideList, { passive: true });
+    window.addEventListener('resize', function () { if (listIsOpen()) positionList(); });
+  }
+
+  function showTooltip(e, p) {
+    var tip = $('tooltip');
+    tip.innerHTML = '<div class="tt-name">' + p.n + '</div>' +
+      '<div class="tt-dept">' + deptOf(p) + ' · ' + (+p.e).toLocaleString('fr-FR') + ' exprimés</div>' +
+      communeBody(p);
+    // Positionnement : centré sur le pointeur, borné aux bords de la carte ;
+    // bascule sous le pointeur s'il n'y a pas la place au-dessus.
+    var W = $('map').clientWidth, m = 8;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = Math.max(tw / 2 + m, Math.min(W - tw / 2 - m, e.point.x));
+    var H = $('map').clientHeight;
+    var above = e.point.y - 12 - th >= m;
+    var below = e.point.y + 18 + th <= H - m;
+    tip.style.left = x + 'px';
+    if (above || !below && e.point.y > H / 2) {
+      tip.style.top = Math.max(th + m, e.point.y - 12) + 'px';
+      tip.style.transform = 'translate(-50%,-100%)';
+    } else {
+      tip.style.top = Math.min(e.point.y + 18, Math.max(m, H - th - m)) + 'px';
+      tip.style.transform = 'translate(-50%,0)';
+    }
     tip.style.opacity = 1;
   }
 
@@ -544,11 +1088,14 @@
   function flyToCommune(code) {
     var f = featureByCode && featureByCode[code];
     if (!f || !map) return;
-    map.fitBounds(bbox(f.geometry), { padding: 80, maxZoom: 11, duration: 900 });
+    userMoved = true; // l'utilisateur a choisi une commune : on ne recadre plus sur la France
+    map.fitBounds(bbox(f.geometry), { padding: insets(60, true), maxZoom: 11, duration: 900 });
   }
 
   // ---------------------------------------------------------------- boot
   async function boot() {
+    initPanels();   // avant tout : évite que les panneaux couvrent la carte au chargement sur mobile
+    bindPanels();
     try {
       if (typeof DecompressionStream === 'undefined') {
         $('loadingText').innerHTML = 'Navigateur non compatible (DecompressionStream requis).<br>Utilisez une version récente de Chrome, Firefox, Edge ou Safari.';
@@ -566,7 +1113,9 @@
       payload.communes.features.forEach(function (f) { featureByCode[f.properties.c] = f; });
 
       stats = computeStats();
+      buildSearchIndex();
       buildUI();
+      bindSearch();
       initMap();
       render();
     } catch (err) {

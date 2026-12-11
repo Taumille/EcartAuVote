@@ -22,12 +22,38 @@ Ouvrez simplement `index.html` dans un navigateur récent (double‑clic).
 | Contrôle | Effet |
 |---|---|
 | **Candidat** | sélectionne l'un des 12 candidats ; la carte, la légende et les statistiques se mettent à jour. |
-| **Mesure → Écart absolu** | colorie les communes selon `\|score commune − score national\|` (réglage par défaut). |
+| **Mesure → Écart absolu** | colorie les communes selon `\|score commune − score national\|`. |
 | **Mesure → Écart signé** | échelle divergente : bleu = sous le score national, rouge = au‑dessus. |
-| **Mesure → Écart global** | colorie chaque commune selon sa distance au **profil national** sur les 12 candidats, `√(Σ (score commune − score national)²)`. Le sélecteur de candidat n'est alors pas utilisé. |
+| **Mesure → Écart global** | colorie chaque commune selon sa distance au **profil national** sur les 12 candidats, `√(Σ (score commune − score national)²)`. Revient à choisir « Aucun candidat ». |
 | **Référence nationale** | `France entière` (résultats officiels) ou `Métropole + OM` (agrégat du jeu de données). |
-| **Survol d'une commune** | infobulle : nom, département, exprimés, score du candidat, score national, écart. |
-| Boutons +/− et 🏠 | zoom et recentrage. |
+| **Menu ‹ / ☰** | replie / déplie le panneau des réglages. |
+| **Stats › / 📊** | replie / déplie le panneau de statistiques (histogramme, classement). |
+| **Survol d'une commune** (souris) | infobulle avec le détail de la commune. |
+| **Clic / appui sur une commune** | **épingle une fiche** (nom, département, exprimés, scores) posée **à côté de la commune**, au milieu de la carte ; elle suit la commune quand vous déplacez ou zoomez, choisit le côté où elle ne rogne rien ni ne recouvre la commune, et reste affichée jusqu'à ce que vous la fermiez (✕ ou `Échap`). Sur mobile, elle s'affiche en bas de l'écran. La commune est cerclée de bleu sur la carte ; la loupe de la fiche zoome dessus. Indispensable en tactile, où il n'y a pas de survol. |
+| **Aucun candidat (vue globale)** | **sélectionné par défaut à l'ouverture** ; première puce de la liste, ne sélectionne personne. La carte montre alors l'**écart global**, et l'infobulle comme la fiche affichent **les 12 candidats d'un coup** : score dans la commune, score national et écart, triés par score communal. Équivalent du mode « Écart global ». Choisir un candidat (ou « Écart absolu / signé ») revient à la vue par candidat. |
+| **Zoom +/− et 🏠** | toujours dans le coin inférieur gauche. |
+| **Commune** (champ de recherche, sous « Référence nationale ») | tapez **au moins 3 lettres** : une liste déroulante propose les communes (insensible aux accents, aux tirets et à la casse ; département et nombre d'exprimés pour distinguer les homonymes). Choisissez avec la souris, le doigt ou le clavier (`↑` `↓` `Entrée`, `Échap` ferme la liste). La commune est alors **épinglée et centrée sur la carte**, dans la zone laissée libre par les panneaux et par la fiche, **avec le filtre en cours** (un candidat, ou « Aucun candidat »). |
+| **Bouton ◎ à côté du champ** | recentre la carte sur la commune choisie ; sans commune choisie, prend le premier résultat de la recherche. |
+| **✕ du champ / ✕ de la fiche** | équivalents : l'un comme l'autre efface la commune (champ vidé, fiche fermée, contour retiré). |
+| **Effacer tout** | en bas du menu (toujours visible) : remet tous les filtres à zéro — « Aucun candidat (vue globale) », référence « France entière », aucune commune, France entière à l'écran. |
+
+La **légende** reste toujours visible au bas de la carte, même quand les panneaux sont repliés,
+et la France est **recadrée dans la zone libre** (à côté des panneaux, ou au‑dessus d'une
+*sheet* sur mobile) tant que vous n'avez pas déplacé la carte vous‑même. Le bouton 🏠
+recadre à tout moment.
+
+### Affichage adaptatif
+
+| Écran | Comportement |
+|---|---|
+| **≥ 1100 px** | menu à gauche et statistiques à droite, ouverts ensemble. |
+| **821 – 1099 px** | menu ouvert, statistiques repliées ; **un seul panneau à la fois** (deux panneaux couvriraient plus de la moitié de la carte). |
+| **≤ 820 px** (téléphone, portrait) | les panneaux deviennent des *bottom sheets* : fermés par défaut, une seule ouverte à la fois, refermées par un appui sur la carte, `Échap`, le bouton ⌄ ou un **glissement vers le bas** sur l'en‑tête. Boutons **Menu** / **Stats** flottants en bas. |
+| **Téléphone en paysage** (≤ 480 px de haut) | panneaux latéraux (une sheet couvrirait presque toute la hauteur). |
+
+Autres points d'accessibilité : zoom de la page non bloqué, zones de sécurité (encoche, barre de
+geste) respectées, `prefers-reduced-motion` pris en compte, focus clavier visible,
+boutons `aria-pressed`, cibles tactiles ≥ 38 px sur mobile.
 
 ### Écart global (représentativité)
 
